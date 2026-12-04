@@ -1,1 +1,13 @@
-
+{
+  "name": "pulse-expense",
+  "version": "1.0.0",
+  "description": "記帳 PULSE 本機隱私版",
+  "dependencies": {
+    "@capacitor/core": "^6.1.0",
+    "@capacitor/app": "^6.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.0",
+    "@capacitor/ios": "^6.1.0"
+  }
+}
