@@ -1,1 +1,9 @@
-
+{
+  "appId": "com.pulse.expense",
+  "appName": "記帳 PULSE",
+  "webDir": "www",
+  "ios": {
+    "contentInset": "never",
+    "backgroundColor": "#060913"
+  }
+}
