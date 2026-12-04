@@ -24,6 +24,9 @@ jobs:
           npm install
           npx cap add ios
 
+      - name: "Generate iOS App Icons"
+        run: npx capacitor-assets generate --ios --iconBackgroundColor '#060913' --iconBackgroundColorDark '#060913'
+
       - name: "Register pulse URL scheme"
         run: |
           PLIST="ios/App/App/Info.plist"
