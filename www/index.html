@@ -48,7 +48,7 @@ header h1{font-size:20px;margin:0;background:linear-gradient(90deg,#818cf8,#38bd
 .item{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--ln);width:100%;text-align:left}
 .g>.item:last-child{border:0}
 .item-tap{display:flex;align-items:center;gap:12px;flex:1;min-width:0;cursor:pointer}
-.m{flex:1;min-width:0}.m div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.m small{color:var(--mu)}
+.m{flex:1;min-width:0}.m div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.m small{color:var(--mu);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .amt{font-weight:700;font-variant-numeric:tabular-nums}.e{color:var(--ex)}.i{color:var(--in)}.t{color:var(--tr)}
 .del{color:var(--mu);padding:6px}
 .day{margin:14px 20px 6px;display:flex;justify-content:space-between}
@@ -148,6 +148,7 @@ const RULES={餐飲:['麥當勞','星巴克','全家','7-ELEVEN','統一超商',
 const isOut=t=>t==='領出'||t==='消費扣款'||t==='繳卡費'||t==='轉出'||t==='手續費';
 const uid=()=>Math.random().toString(36).slice(2,10);
 const parseAmt=v=>Math.max(0,parseFloat(String(v??'').replace(/[,，\s$]/g,''))||0);
+const isValidNumStr=v=>!String(v??'').trim()||!isNaN(Number(String(v).replace(/[,，\s$]/g,'')));
 const toast=m=>{const el=$('#toast');el.textContent=m;el.classList.add('on');clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove('on'),2400)};
 const guess=t=>{t=(t||'').toLowerCase();for(const c in RULES)if(RULES[c].some(k=>t.includes(k.toLowerCase())))return c;return'其他'};
 
@@ -178,9 +179,52 @@ function saveDb(){
   db.cats={支出:EC,收入:IC};
   try{localStorage.setItem(DB_KEY,JSON.stringify(db))}catch(e){alert('儲存空間不足，建議先匯出備份')}
 }
-const ymOf=d=>d.getFullYear()+'-'+pad(d.getMonth()+1),nxtYm=m=>{const[y,o]=m.split('-').map(Number);return o===12?(y+1)+'-01':y+'-'+pad(o+1)};
+const ymOf=d=>d.getFullYear()+'-'+pad(d.getMonth()+1),addYm=(m,step=1)=>{const[y,o]=m.split('-').map(Number),tot=y*12+(o-1)+step;return Math.floor(tot/12)+'-'+pad(tot%12+1)};
 const nowStr=()=>{const d=new Date();return ymOf(d)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes())};
 const nowL=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,16);
+
+// 固定扣款週期統一計算器（支援每月 / 每N個月 / 每年，以及截止月份 endYm）
+const recStep=r=>r.per==='每年'?12:(r.per==='每N個月'?Math.max(1,Number(r.every)||1):1);
+const recLabel=r=>r.per==='每年'?'每年 '+r.mon+'/'+r.day:(r.per==='每N個月'?'每 '+(r.every||2)+' 個月 '+r.day+' 號':'每月 '+r.day+' 號')+(r.endYm?' (至 '+r.endYm+')':'');
+function getNextRecDate(r){
+  const t=new Date(),y=t.getFullYear(),cm=ymOf(t),today=new Date(y,t.getMonth(),t.getDate());
+  const step=recStep(r),baseYm=r.start||(r.per==='每年'?y+'-'+pad(r.mon||1):cm);
+  let m=baseYm;
+  // 若起始日在未來，直接檢查 baseYm；否則推進至大於等於本月的第一個週期點
+  while(m<cm)m=addYm(m,step);
+  for(let k=0;k<24;k++){
+    if(r.endYm&&m>r.endYm)return null;
+    const[yy,oo]=m.split('-').map(Number);
+    const d=new Date(yy,oo-1,Math.min(r.day||1,new Date(yy,oo,0).getDate()));
+    if(d>=today)return d;
+    m=addYm(m,step);
+  }
+  return null;
+}
+function applyRecs(){
+  const now=new Date(),cm=ymOf(now),td=now.getDate();let changed=false;
+  db.recs.forEach(r=>{
+    if(!r.on)return;
+    const step=recStep(r);
+    let m=r.last?addYm(r.last,step):(r.start||cm),last=r.last||'',moved=false;
+    while(m<=cm){
+      if(r.endYm&&m>r.endYm){r.on=false;changed=true;break}
+      const[y,o]=m.split('-').map(Number);
+      // 相容舊資料：若為舊版「每年」且未設 start，對齊指定月份 mon
+      if(r.per==='每年'&&!r.start&&o!==r.mon){m=addYm(m,1);continue}
+      const d=Math.min(r.day||1,new Date(y,o,0).getDate());
+      if(m===cm&&d>td)break;
+      const txId=uid(),dt=m+'-'+pad(d)+' 00:00',note=r.name+'（固定）',bk=resolveBank(r.bank,r.acct);
+      db.rows.push({id:txId,date:dt,type:'支出',amount:r.amount,cat:r.cat,acct:r.acct,note,src:'recurring',bank:bk});
+      writeLinkedBank(txId,dt,'支出',r.amount,r.cat,r.acct,note,bk);
+      last=m;moved=true;
+      if(r.endYm&&m>=r.endYm){r.on=false;changed=true;break}
+      m=addYm(m,step);
+    }
+    if(moved){r.last=last;changed=true}
+  });
+  if(changed)saveDb();
+}
 
 function resolveBank(bank,acct){
   if(bank&&bank!=='不連動')return String(bank).trim();
@@ -197,26 +241,6 @@ function writeLinkedBank(txId,date,type,amount,cat,acct,note,bank,fee=0,feeSrc='
   if(type==='繳卡費'&&fee>0&&feeSrc==='bank'){
     db.banks.push({id:'LF_'+txId,date,bank,type:'手續費',amount:fee,note:'繳卡費手續費'+(note?' · '+note:'')});
   }
-}
-function applyRecs(){
-  const now=new Date(),cm=ymOf(now),td=now.getDate();let changed=false;
-  db.recs.forEach(r=>{
-    if(!r.on)return;
-    let last=r.last||'',m=last?nxtYm(last):(r.start||cm),moved=false;
-    while(m<=cm){
-      const[y,o]=m.split('-').map(Number);
-      if(r.per==='每月'||o===r.mon){
-        const d=Math.min(r.day,new Date(y,o,0).getDate());
-        if(m===cm&&d>td)break;
-        const txId=uid(),dt=m+'-'+pad(d)+' 00:00',note=r.name+'（固定）',bk=resolveBank(r.bank,r.acct);
-        db.rows.push({id:txId,date:dt,type:'支出',amount:r.amount,cat:r.cat,acct:r.acct,note,src:'recurring',bank:bk});
-        writeLinkedBank(txId,dt,'支出',r.amount,r.cat,r.acct,note,bk);
-      }
-      last=m;moved=true;m=nxtYm(m);
-    }
-    if(moved){r.last=last;changed=true}
-  });
-  if(changed)saveDb();
 }
 function upsertRecord(id,p){
   const isEdit=!!id,old=isEdit?db.rows.find(r=>r.id===id):null;
@@ -313,9 +337,6 @@ let view='home',dim='cat',sel='',fl=null,ob='',kw='';
 const ym=()=>ymOf(cur),nowYm=()=>ymOf(new Date());
 const sum=a=>a.reduce((s,x)=>s+x.amount,0);
 const t0=()=>{const t=new Date();return new Date(t.getFullYear(),t.getMonth(),t.getDate())};
-const cd=(y,m,d)=>new Date(y,m,Math.min(d,new Date(y,m+1,0).getDate()));
-const nd=r=>{const t=new Date(),y=t.getFullYear(),mo=r.per==='每年'?r.mon-1:t.getMonth();let d=cd(y,mo,r.day);
-  if(d<t0())d=r.per==='每年'?cd(y+1,mo,r.day):cd(y,mo+1,r.day);return d};
 const bals=()=>{const o={};db.banks.forEach(b=>o[b.bank]=(o[b.bank]||0)+(isOut(b.type)?-1:1)*b.amount);return o};
 const bankList=()=>[...new Set(db.banks.map(b=>b.bank))];
 const bankOpts=()=>['不連動',...bankList()];
@@ -328,8 +349,8 @@ function home(){
   const ex=rows.filter(r=>r.type==='支出'),E=sum(ex),I=sum(rows.filter(r=>r.type==='收入')),B=+db.bud||0;
   let h='<div class="card hero"><div class="mu">本月支出（不含繳卡費）</div><div class="big">$'+fmt(E)+'</div><div class="mu">收入 <b>$'+fmt(I)+'</b> 結餘 <b>$'+fmt(I-E)+'</b></div>'+
     (B?'<div class="bar'+(E>B?' over':'')+'"><i style="width:'+Math.min(100,E/B*100)+'%"></i></div><div class="mu">'+(E>B?'超出預算 $'+fmt(E-B):'預算剩餘 $'+fmt(B-E))+'</div>':'')+'</div>';
-  const act=db.recs.filter(r=>r.on),mo=act.reduce((s,r)=>s+(r.per==='每年'?r.amount/12:r.amount),0);
-  const nx=act.map(r=>({r,d:Math.round((nd(r)-t0())/864e5)})).sort((a,b)=>a.d-b.d)[0];
+  const act=db.recs.filter(r=>r.on),mo=act.reduce((s,r)=>s+r.amount/recStep(r),0);
+  const nx=act.map(r=>({r,dt:getNextRecDate(r)})).filter(x=>x.dt).map(x=>({r:x.r,d:Math.round((x.dt-t0())/864e5)})).sort((a,b)=>a.d-b.d)[0];
   const tot=Object.values(bals()).reduce((a,b)=>a+b,0),mi=sum(db.banks.filter(b=>b.type==='利息'&&b.date.startsWith(ym()))),ti=sum(db.banks.filter(b=>b.type==='利息'));
   const tile=(k,bc,sh,glow,l,v,s,go)=>'<button class="card tl" style="--glow:'+glow+'" data-go="'+go+'"><div class="tico" style="--bc:'+bc+';--sh:'+sh+'">'+TECH_ICO[k]+'</div><div class="tl-info"><div class="mu">'+l+'</div><b>'+v+'</b><div class="mu">'+esc(s)+'</div></div></button>';
   h+='<div class="grid">'+
@@ -376,10 +397,10 @@ function list(){
   return h+'</div>';
 }
 function rec(){
-  if(!db.recs.length)return '<div class="empty">還沒有固定支出<br>例如訂閱、管理費、停車費，點「＋ 固定支出」新增</div>';
-  const act=db.recs.filter(r=>r.on),mo=act.reduce((s,r)=>s+(r.per==='每年'?r.amount/12:r.amount),0);
-  return '<div class="card"><div class="mu">每月固定支出（年繳已平均）</div><div class="big">$'+fmt(mo)+'</div><div class="mu">啟用 '+act.length+' 項，停用 '+(db.recs.length-act.length)+' 項。到期日會自動記入明細</div></div><div class="card g">'+
-    [...db.recs].sort((a,b)=>a.day-b.day).map(r=>'<div class="item" style="opacity:'+(r.on?1:.5)+'">'+ib(r.cat,col(r.cat))+'<div class="m"><div>'+esc(r.name)+'</div><small>'+(r.per==='每年'?'每年 '+r.mon+'/'+r.day:'每月 '+r.day+' 號')+' · '+esc(r.acct)+(r.bank?' · 扣 '+esc(r.bank):'')+'</small></div><div class="amt e">-'+fmt(r.amount)+'</div><button class="tg'+(r.on?' on':'')+'" data-tg="'+esc(r.id)+'"><i></i></button><button class="del" data-rd="'+esc(r.id)+'">✕</button></div>').join('')+'</div>';
+  if(!db.recs.length)return '<div class="empty">還沒有固定支出<br>支援每月、每年或自訂每幾個月扣款，點「＋ 固定支出」新增</div>';
+  const act=db.recs.filter(r=>r.on),mo=act.reduce((s,r)=>s+r.amount/recStep(r),0);
+  return '<div class="card"><div class="mu">平均每月固定支出（多月／年繳已攤提）</div><div class="big">$'+fmt(mo)+'</div><div class="mu">啟用 '+act.length+' 項，停用 '+(db.recs.length-act.length)+' 項。點選項目可修改週期或截止日</div></div><div class="card g">'+
+    [...db.recs].sort((a,b)=>a.day-b.day).map(r=>'<div class="item" style="opacity:'+(r.on?1:.5)+'"><div class="item-tap" data-redit="'+esc(r.id)+'">'+ib(r.cat,col(r.cat))+'<div class="m"><div>'+esc(r.name)+'</div><small>'+esc(recLabel(r))+' · '+esc(r.acct)+(r.bank?' · 扣 '+esc(r.bank):'')+'</small></div><div class="amt e">-'+fmt(r.amount)+'</div></div><button class="tg'+(r.on?' on':'')+'" data-tg="'+esc(r.id)+'"><i></i></button><button class="del" data-rd="'+esc(r.id)+'">✕</button></div>').join('')+'</div>';
 }
 function bank(){
   const bl=bals(),ents=Object.entries(bl).sort((a,b)=>b[1]-a[1]);
@@ -410,7 +431,7 @@ $('#v').oninput=e=>{
   }
 };
 $('#v').onclick=e=>{
-  const t=e.target.closest('[data-go],[data-sel],[data-m],[data-dim],[data-clr],[data-qclr],[data-edit],[data-del],[data-tg],[data-rd],[data-bd],[data-ob]');if(!t)return;
+  const t=e.target.closest('[data-go],[data-sel],[data-m],[data-dim],[data-clr],[data-qclr],[data-edit],[data-redit],[data-del],[data-tg],[data-rd],[data-bd],[data-ob]');if(!t)return;
   const D=t.dataset;
   if(D.go){view=D.go;return render()}
   if(D.dim){dim=D.dim;sel='';return render()}
@@ -425,7 +446,16 @@ $('#v').onclick=e=>{
     if(item)openTxForm(item);
     return;
   }
-  if(D.tg){const r=db.recs.find(x=>x.id===D.tg);if(r){r.on=!r.on;saveDb();render()}return}
+  if(D.redit){
+    const item=db.recs.find(x=>x.id===D.redit);
+    if(item)openRecForm(item);
+    return;
+  }
+  if(D.tg){
+    const r=db.recs.find(x=>x.id===D.tg);
+    if(r){r.on=!r.on;saveDb();if(r.on)applyRecs();render()}
+    return;
+  }
   const isTr=D.bd&&/^T[123]_/.test(D.bd);
   const isLinked=D.bd&&(D.bd.startsWith('L_')||D.bd.startsWith('LF_'));
   if(!confirm(D.del?'確定刪除這筆？（若有連動銀行扣款或手續費會一併還原）':isTr?'確定刪除這筆轉帳？（轉出、轉入與手續費會一併刪除）':isLinked?'這筆是消費／繳卡費連動的扣款，會一併刪除對應紀錄，確定？':'確定刪除這筆？'))return;
@@ -453,7 +483,7 @@ function ask(title,fs,S,cb){
     d.innerHTML='<div class="dh"><b>'+title+'</b><button class="dcls" data-cls="1">✕</button></div>'+fs.map(f=>{
       if(f.s&&!f.s(S))return'';
       if(f.t==='c'){const o=f.o(S);if(!o.length)return'';if(!o.includes(S[f.k]))S[f.k]=f.d??o[0];return'<div class="lab">'+f.l+'</div><div class="chips" data-k="'+f.k+'">'+o.map(x=>'<button class="chip'+(x===S[f.k]?' on':'')+(x==='＋ 新帳戶'?' addc':'')+'">'+esc(x)+'</button>').join('')+(f.addCat?'<button class="chip addc" data-addcat="1">＋ 自訂</button>':'')+'</div>'}
-      return'<input data-k="'+f.k+'" type="'+(f.t||'text')+'" inputmode="'+(f.m||'text')+'" placeholder="'+f.l+'" value="'+esc(S[f.k]||'')+'">'}).join('')+
+      return(f.lab?'<div class="lab">'+f.lab+'</div>':'')+'<input data-k="'+f.k+'" type="'+(f.t||'text')+'" inputmode="'+(f.m||'text')+'" placeholder="'+f.l+'" value="'+esc(S[f.k]||'')+'">'}).join('')+
       '<div class="err"></div><button class="go">儲存</button>';
     d.scrollTop=st;
   };
@@ -512,7 +542,7 @@ function openTxForm(editItem){
       const amt=parseAmt(S.amount);
       if(!amt)return'請輸入金額';
       if(S.type==='繳卡費'&&!db.banks.length)return'請先到「銀行」分頁新增帳戶';
-      if(String(S.fee||'').trim()&&isNaN(Number(String(S.fee).replace(/[,，\s$]/g,''))))return'手續費格式不正確';
+      if(!isValidNumStr(S.fee))return'手續費格式不正確';
       const bk=S.type==='繳卡費'?S.payBank:(S.bank==='不連動'?'':S.bank);
       const r=upsertRecord(isEdit?editItem.id:null,{
         type:S.type,amount:amt,cat:S.cat,acct:S.acct,bank:bk,
@@ -523,26 +553,62 @@ function openTxForm(editItem){
       if(!r.ok)return r.error;render();toast(isEdit?'已更新紀錄':'已儲存紀錄');
     });
 }
-const FORMS={
-  home:()=>openTxForm(null),
-  rec:()=>ask('新增固定支出',[
-    {k:'name',l:'名稱（如 Netflix、大樓管理費、停車費）'},
+function openRecForm(editItem){
+  const isEdit=!!editItem;
+  const init=isEdit?{
+    name:editItem.name||'',
+    amount:String(editItem.amount||''),
+    cat:editItem.cat||EC[0],
+    acct:AC.includes(editItem.acct)?editItem.acct:AC[0],
+    bank:editItem.bank||'不連動',
+    per:editItem.per||'每月',
+    every:String(editItem.every||'3'),
+    mon:String(editItem.mon||'1'),
+    day:String(editItem.day||'1'),
+    start:editItem.start||nowYm(),
+    endYm:editItem.endYm||''
+  }:{cat:'訂閱',acct:'信用卡',bank:'不連動',per:'每月',every:'3',mon:'1',day:'1',start:nowYm(),endYm:''};
+  return ask(isEdit?'修改固定支出':'新增固定支出',[
+    {k:'name',l:'名稱（如 Netflix、季繳管理費、分期付款）'},
     {k:'amount',l:'金額',m:'decimal'},
     {t:'c',k:'cat',l:'分類',o:()=>EC,addCat:1},
     {t:'c',k:'acct',l:'付款方式',o:()=>AC},
     {t:'c',k:'bank',l:'扣款銀行帳戶（到期自動扣款）',o:()=>bankOpts(),d:'不連動',s:()=>db.banks.length>0},
-    {t:'c',k:'per',l:'週期',o:()=>['每月','每年']},
-    {k:'mon',l:'幾月扣款（1-12）',m:'numeric',s:S=>S.per==='每年'},
-    {k:'day',l:'幾號扣款（1-31）',m:'numeric'}
-  ],{cat:'訂閱',acct:'信用卡',bank:'不連動',day:'1'},
+    {t:'c',k:'per',l:'扣款週期',o:()=>['每月','每N個月','每年']},
+    {k:'every',l:'間隔幾個月扣一次（例如 2=雙月、3=每季、6=半年）',m:'numeric',s:S=>S.per==='每N個月'},
+    {k:'mon',l:'每年幾月扣款（1-12）',m:'numeric',s:S=>S.per==='每年'},
+    {k:'day',l:'每月幾號扣款（1-31）',m:'numeric'},
+    {k:'start',t:'month',lab:'起始月份（預設本月，可回溯補記）',l:'起始月份',s:S=>S.per==='每N個月'||isEdit},
+    {k:'endYm',t:'month',lab:'截止月份（選填，留白代表持續扣款；到期後自動停用）',l:'截止月份'}
+  ],init,
     S=>{
-      const dy=+S.day,mn=+S.mon,amt=parseAmt(S.amount);
+      const dy=+S.day,mn=+S.mon,ev=+S.every,amt=parseAmt(S.amount);
       if(!S.name?.trim()||!amt)return'請填名稱與金額';
-      if(!(dy>=1&&dy<=31))return'日期請填 1-31';
+      if(!(dy>=1&&dy<=31))return'扣款日請填 1-31';
       if(S.per==='每年'&&!(mn>=1&&mn<=12))return'月份請填 1-12';
-      db.recs.push({id:uid(),name:S.name.trim(),amount:amt,cat:S.cat,acct:S.acct,bank:S.bank==='不連動'?'':S.bank,per:S.per,day:dy,mon:mn||1,on:true,start:nowYm(),last:''});
-      saveDb();applyRecs();render();toast('已新增固定支出');
-    }),
+      if(S.per==='每N個月'&&!(ev>=1&&ev<=60))return'間隔月數請填 1-60';
+      const stYm=S.start||(S.per==='每年'?new Date().getFullYear()+'-'+pad(mn):nowYm());
+      const edYm=(S.endYm||'').trim();
+      if(edYm&&edYm<stYm)return'截止月份不可早於起始月份';
+      const data={
+        name:S.name.trim(),amount:amt,cat:S.cat,acct:S.acct,
+        bank:S.bank==='不連動'?'':S.bank,
+        per:S.per,every:S.per==='每N個月'?ev:1,
+        day:dy,mon:S.per==='每年'?mn:1,
+        start:stYm,endYm:edYm
+      };
+      if(isEdit){
+        const idx=db.recs.findIndex(x=>x.id===editItem.id);
+        if(idx>=0)db.recs[idx]={...db.recs[idx],...data,on:(!edYm||edYm>=nowYm())?db.recs[idx].on:false};
+      }else{
+        db.recs.push({id:uid(),...data,on:true,last:''});
+      }
+      saveDb();applyRecs();render();toast(isEdit?'已更新固定支出':'已新增固定支出');
+    });
+}
+const FORMS={
+  home:()=>openTxForm(null),
+  rec:()=>openRecForm(null),
   bank:()=>{
     const bl=bankList();
     return ask('銀行紀錄',[
@@ -552,18 +618,18 @@ const FORMS={
       {t:'c',k:'bankSel',l:'選擇銀行／帳戶',o:()=>[...bl,'＋ 新帳戶'],s:S=>S.type!=='轉帳'&&bl.length>0},
       {k:'newBank',l:'輸入新銀行／帳戶名稱（例如：台新、國泰）',s:S=>S.type!=='轉帳'&&(bl.length===0||S.bankSel==='＋ 新帳戶')},
       {k:'amount',l:'金額',m:'decimal'},
-      {k:'fee',l:'轉帳手續費（選填，由轉出銀行扣）',m:'decimal',s:S=>S.type==='轉帳'&&bl.length>0},
+      {k:'fee',l:'手續費（選填，例如跨行轉帳／繳卡費手續費）',m:'decimal',s:S=>(S.type==='轉帳'||S.type==='繳卡費')&&bl.length>0},
+      {t:'c',k:'feeWho',l:'手續費扣款方式',o:()=>FEE_OPTS,s:S=>S.type==='繳卡費'&&bl.length>0&&parseAmt(S.fee)>0},
       {k:'note',l:'備註（選填）'},
       {k:'date',t:'datetime-local',l:'時間'}
-    ],{type:'存入',fromBank:bl[0]||'',toBank:bl[1]||bl[0]||'',bankSel:bl[0]||'＋ 新帳戶',date:nowL()},
+    ],{type:'存入',fromBank:bl[0]||'',toBank:bl[1]||bl[0]||'',bankSel:bl[0]||'＋ 新帳戶',fee:'',feeWho:FEE_OPTS[0],date:nowL()},
       S=>{
         const amt=parseAmt(S.amount);
         if(!amt)return'請輸入金額';
-        const dt=S.date.replace('T',' ');
+        if(!isValidNumStr(S.fee))return'手續費格式不正確';
+        const fee=parseAmt(S.fee),dt=S.date.replace('T',' ');
         if(S.type==='轉帳'){
           if(bl.length<2)return'至少需要兩個銀行帳戶才能轉帳';
-          const fee=parseAmt(S.fee);
-          if(String(S.fee||'').trim()&&isNaN(Number(String(S.fee).replace(/[,，\s$]/g,''))))return'手續費格式不正確';
           if(S.fromBank===S.toBank)return'轉出與轉入銀行不可相同';
           const tid=uid(),nt=S.note?.trim()?' · '+S.note.trim():'';
           db.banks.push({id:'T1_'+tid,date:dt,bank:S.fromBank,type:'轉出',amount:amt,note:'轉至 '+S.toBank+nt});
@@ -573,6 +639,16 @@ const FORMS={
         }
         const bk=(bl.length===0||S.bankSel==='＋ 新帳戶')?(S.newBank||'').trim():S.bankSel;
         if(!bk)return'請選擇或輸入帳戶名稱';
+        // 若在銀行頁面選擇「繳卡費」，同步建立完整繳卡費紀錄與手續費扣款（銀行扣或併入信用卡帳單）
+        if(S.type==='繳卡費'){
+          const r=upsertRecord(null,{
+            type:'繳卡費',amount:amt,bank:bk,
+            fee,feeSrc:S.feeWho===FEE_OPTS[1]?'card':'bank',
+            note:S.note,date:dt,src:'web'
+          });
+          if(!r.ok)return r.error;
+          render();toast('已記錄繳卡費'+(fee>0?'與手續費':''));return;
+        }
         db.banks.push({id:uid(),date:dt,bank:bk,type:S.type,amount:amt,note:(S.note||'').trim()});
         saveDb();render();toast('已新增銀行紀錄');
       });
@@ -631,7 +707,7 @@ function restoreFromText(rawText){
     if(!db.cats.支出?.length)db.cats.支出=DEF_EC.slice();
     if(!db.cats.收入?.length)db.cats.收入=DEF_IC.slice();
     EC=db.cats.支出;IC=db.cats.收入;
-    saveDb();drawCatMgr();render();$('#dCfg').close();toast('備份還原成功');
+    saveDb();applyRecs();drawCatMgr();render();$('#dCfg').close();toast('備份還原成功');
   }catch(err){alert('備份檔格式不正確，請確認內容為有效的 JSON 備份')}
 }
 $('#bExpJson').onclick=()=>{
